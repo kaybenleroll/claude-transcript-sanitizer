@@ -1,7 +1,7 @@
 """Line-count-preserving jsonl sanitizer.
 
 Per plan §3 (~/.claude/plans/quirky-exploring-map.md):
-- json.loads -> recursive walk with a path tuple -> redact string leaves ->
+- json.loads -> recursive walk with a path tuple -> redact keys and string leaves ->
   json.dumps -> write. Never regex over raw bytes.
 - Two profiles by JSON path: narrow (message/content text, content, summary,
   title) gets credentials + EMAIL_ADDRESS/PHONE_NUMBER/IP_ADDRESS; broad
@@ -97,12 +97,18 @@ class RedactionStats:
 
 
 def redact_value(value, path: tuple, engine: RedactionEngine, stats: RedactionStats):
-    """Recursively redact string leaves in `value`, keyed by JSON path."""
+    """Recursively redact dict keys and string leaves in `value`. The profile
+    of a leaf, and the keep-list, go by the original key names."""
     if isinstance(value, dict):
-        return {
-            k: (value[k] if k in STRUCTURAL_KEEP_KEYS else redact_value(value[k], path + (k,), engine, stats))
-            for k in value
-        }
+        names = {}
+        for k in value:
+            names[k], entity_types = engine.redact_key(k)
+            stats.add(entity_types)
+        return _rekey(
+            value,
+            names,
+            lambda k, v: v if k in STRUCTURAL_KEEP_KEYS else redact_value(v, path + (k,), engine, stats),
+        )
     if isinstance(value, list):
         return [redact_value(v, path + (i,), engine, stats) for i, v in enumerate(value)]
     if isinstance(value, str):
@@ -114,21 +120,13 @@ def redact_value(value, path: tuple, engine: RedactionEngine, stats: RedactionSt
     return value
 
 
-def _replace_lone_surrogates(value):
-    """Replace lone surrogates with U+FFFD in every key and string value. The
-    UTF-16 round trip keeps valid pairs.
+def _rekey(value: dict, names: dict, convert) -> dict:
+    """Return `value` under the new key `names`, each value passed through
+    `convert(old_key, v)`.
 
-    Keys that become equal after replacement get a "#n" suffix, so no value
-    is dropped. Every such key holds U+FFFD, so a suffix never moves a value
-    onto or off a STRUCTURAL_KEEP_KEYS or narrow-profile key.
+    Keys whose new names are equal, including a key that already had that
+    name, get a "#n" suffix, so no value is dropped.
     """
-    if isinstance(value, str):
-        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-    if isinstance(value, list):
-        return [_replace_lone_surrogates(v) for v in value]
-    if not isinstance(value, dict):
-        return value
-    names = {k: _replace_lone_surrogates(k) for k in value}
     taken = set(names.values())
     out = {}
     for k, v in value.items():
@@ -139,8 +137,26 @@ def _replace_lone_surrogates(value):
                 n += 1
             name = f"{name}#{n}"
             taken.add(name)
-        out[name] = _replace_lone_surrogates(v)
+        out[name] = convert(k, v)
     return out
+
+
+def _replace_lone_surrogates(value):
+    """Replace lone surrogates with U+FFFD in every key and string value. The
+    UTF-16 round trip keeps valid pairs.
+
+    Keys that become equal after replacement are suffixed by _rekey. Every
+    such key holds U+FFFD, so a suffix never moves a value onto or off a
+    STRUCTURAL_KEEP_KEYS or narrow-profile key.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, list):
+        return [_replace_lone_surrogates(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    names = {k: _replace_lone_surrogates(k) for k in value}
+    return _rekey(value, names, lambda _, v: _replace_lone_surrogates(v))
 
 
 def redact_line(raw_line: str, engine: RedactionEngine, stats: RedactionStats) -> str:

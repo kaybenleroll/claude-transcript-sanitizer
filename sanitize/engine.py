@@ -84,6 +84,7 @@ class RedactionEngine:
     def __init__(self) -> None:
         self.analyzer = build_analyzer_engine()
         self.anonymizer = build_anonymizer_engine()
+        self._key_cache: dict[str, tuple[str, list[str]]] = {}
 
     def entities_for_profile(self, profile: str) -> list[str]:
         if profile == "narrow":
@@ -93,6 +94,19 @@ class RedactionEngine:
         if profile == "broad_pii":
             return CREDENTIAL_ENTITY_TYPES + ["EMAIL_ADDRESS", "IP_ADDRESS"]
         raise ValueError(f"unknown profile: {profile!r}")
+
+    def redact_key(self, key: str) -> tuple[str, list[str]]:
+        """Redact a dictionary key. Returns (redacted_key, entity_types_found).
+
+        Always the broad profile: keys are often file paths, which the PII
+        recognizers (phone above all) would mangle. Cached, because the same
+        few keys recur on almost every transcript line.
+        """
+        cached = self._key_cache.get(key)
+        if cached is None:
+            redacted, entity_types, _ = self.redact(key, "broad")
+            cached = self._key_cache[key] = (redacted, entity_types)
+        return cached
 
     def redact(self, text: str, profile: str) -> tuple[str, list[str], list[tuple[int, int]]]:
         """Redact `text` under `profile`. Returns (redacted_text, entity_types_found, spans).
