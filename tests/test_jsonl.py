@@ -11,6 +11,7 @@ from sanitize.jsonl import (
     RedactionStats,
     assert_write_target_safe,
     redact_jsonl_file,
+    redact_line,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -223,3 +224,53 @@ def test_default_redaction_log_path_falls_back_to_home_without_override(tmp_path
     assert result.returncode == 0, result.stdout + result.stderr
     expected = Path.home() / ".local" / "state" / "claude-transcript-sanitizer" / "redaction-log.jsonl"
     assert result.stdout.strip() == str(expected)
+
+
+# --------------------------------------------------------------------------
+# Issue #30 — dictionary keys are redacted too, without losing any value.
+# Token strings are assembled at run time so no scanner reads them as secrets.
+# --------------------------------------------------------------------------
+
+TOKEN_A = "ghp_" + "a1B2c3D4" * 4
+TOKEN_B = "ghp_" + "e5F6g7H8" * 4
+
+
+def test_keys_are_redacted_without_losing_values(engine):
+    placeholder = "[GITHUB_OAUTH_TOKEN]"
+    record = {
+        "toolUseResult": {
+            "answers": {
+                TOKEN_A: "first",
+                TOKEN_B: "second",
+                placeholder: "already there",
+                placeholder + "#2": {TOKEN_A: "nested"},
+            }
+        }
+    }
+    stats = RedactionStats()
+    out = redact_line(json.dumps(record), engine, stats)
+
+    assert TOKEN_A not in out
+    assert TOKEN_B not in out
+    answers = json.loads(out)["toolUseResult"]["answers"]
+    assert len(answers) == 4
+    assert all(k.startswith(placeholder) for k in answers)
+    assert sorted(json.dumps(v) for v in answers.values()) == sorted(
+        json.dumps(v) for v in ["first", "second", "already there", {placeholder: "nested"}]
+    )
+    assert stats.entity_counts["GITHUB_OAUTH_TOKEN"] == 3
+
+
+def test_ordinary_keys_and_structural_keep_keys_are_unchanged(engine):
+    record = {
+        "uuid": "u1",
+        "usage": {TOKEN_A: 1},
+        "snapshot": {
+            "trackedFileBackups": {
+                "src/2026-01-02/report_555-0100.py": 1,
+                "/home/someone@example-corp.com/10.0.0.1/a b.txt": 2,
+            }
+        },
+    }
+    raw = json.dumps(record)
+    assert redact_line(raw, engine, RedactionStats()) == raw

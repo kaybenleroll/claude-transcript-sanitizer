@@ -21,7 +21,9 @@ Credential redaction for Claude Code session transcripts
   line raises, a truncated final line is omitted under
   `tolerate_trailing_partial=True`, keep-list of structural keys,
   write-target refusal under `~/.claude/projects/`, entity-type-counts-only
-  redaction log.
+  redaction log. Dictionary keys are redacted
+  too (broad profile, so that file paths used as keys are not mangled by the
+  PII recognizers); keys that redact to the same name get a `#n` suffix.
 
 **§4-§6 (mirror, gitleaks gate, ledger/cache) — added in this phase:**
 
