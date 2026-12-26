@@ -114,6 +114,35 @@ def redact_value(value, path: tuple, engine: RedactionEngine, stats: RedactionSt
     return value
 
 
+def _replace_lone_surrogates(value):
+    """Replace lone surrogates with U+FFFD in every key and string value. The
+    UTF-16 round trip keeps valid pairs.
+
+    Keys that become equal after replacement get a "#n" suffix, so no value
+    is dropped. Every such key holds U+FFFD, so a suffix never moves a value
+    onto or off a STRUCTURAL_KEEP_KEYS or narrow-profile key.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, list):
+        return [_replace_lone_surrogates(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    names = {k: _replace_lone_surrogates(k) for k in value}
+    taken = set(names.values())
+    out = {}
+    for k, v in value.items():
+        name = names[k]
+        if name in out:
+            n = 2
+            while f"{name}#{n}" in taken:
+                n += 1
+            name = f"{name}#{n}"
+            taken.add(name)
+        out[name] = _replace_lone_surrogates(v)
+    return out
+
+
 def redact_line(raw_line: str, engine: RedactionEngine, stats: RedactionStats) -> str:
     """Redact one jsonl line (no trailing newline). Raises MalformedLineError
     on invalid JSON. Raises ValueError if a replacement introduces a newline
@@ -124,11 +153,9 @@ def redact_line(raw_line: str, engine: RedactionEngine, stats: RedactionStats) -
         raise MalformedLineError(str(e)) from e
 
     # A \ud escape may decode to a lone surrogate (half of a broken emoji),
-    # which cannot be written as UTF-8. Replace each with U+FFFD, in keys and
-    # values, before redaction. The UTF-16 round trip keeps valid pairs.
+    # which cannot be written as UTF-8. Replace them before redaction.
     if "\\ud" in raw_line.lower():
-        text = json.dumps(obj, ensure_ascii=False)
-        obj = json.loads(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
+        obj = _replace_lone_surrogates(obj)
 
     stats_before_count = len(stats.entity_counts)
     redacted_obj = redact_value(obj, (), engine, stats)

@@ -628,6 +628,31 @@ def test_lone_surrogate_is_replaced_and_file_still_redacted(tmp_path):
     assert "k\ufffd" in record
 
 
+def test_keys_colliding_after_surrogate_replacement_keep_every_value(tmp_path):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    secrets = ["ghp_" + c * 12 for c in ("aB3", "dE5", "fG7")]
+    # Two keys differ only in their lone surrogate; a third already holds
+    # U+FFFD, and a fourth already holds the first suffixed name.
+    line = (
+        '{"content": "c", "m": {'
+        f'"k\\ud800": "one {secrets[0]}", '
+        f'"k\\udc00": "two {secrets[1]}", '
+        f'"k\\ufffd": "three {secrets[2]}", '
+        '"k\\ufffd#2": "four"}}\n'
+    )
+    (source_root / "a.jsonl").write_text(line, encoding="utf-8")
+
+    result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    assert result.errors == {}
+    out = (tmp_path / "mirror" / "a.jsonl").read_text(encoding="utf-8")
+    assert out.count("\n") == 1
+    assert not any(secret in out for secret in secrets)
+    values = list(json.loads(out)["m"].values())
+    assert [v.split()[0] for v in values] == ["one", "two", "three", "four"]
+
+
 def test_unicode_encode_error_is_recorded_and_run_continues(tmp_path):
     source_root = tmp_path / "source"
     source_root.mkdir()
