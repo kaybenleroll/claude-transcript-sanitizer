@@ -17,6 +17,7 @@ from sanitize.mirror import (
     SKIP_CEILING,
     _line_count,
     build_mirror,
+    redact_check,
     run_build,
     snapshot_source,
 )
@@ -592,3 +593,12 @@ def test_assert_write_target_safe_still_called_for_both_suffixes(tmp_path):
             build_mirror(source_root, mirror_root, run_dir, "run-1")
 
     assert spy.call_count == 1  # aborted on the very first file, whichever suffix wins the sort
+
+
+def test_redact_check_does_not_split_jsonl_on_u2028(tmp_path):
+    # ensure_ascii=False keeps U+2028 literal; splitlines() would break the
+    # record into two malformed halves and silently drop its findings.
+    record = {"content": "a\u2028mail jane.doe@example.com"}
+    (tmp_path / "s.jsonl").write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    assert "s.jsonl" in redact_check(tmp_path)

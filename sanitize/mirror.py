@@ -336,7 +336,8 @@ def redact_check(source_root: Path) -> dict[str, dict[str, int]]:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            for raw_line in text.splitlines():
+            # LF only: splitlines() also breaks on U+2028 etc. (see sanitize/jsonl.py)
+            for raw_line in text.split("\n"):
                 if not raw_line:
                     continue
                 try:
