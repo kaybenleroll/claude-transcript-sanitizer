@@ -602,3 +602,46 @@ def test_redact_check_does_not_split_jsonl_on_u2028(tmp_path):
     (tmp_path / "s.jsonl").write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
 
     assert "s.jsonl" in redact_check(tmp_path)
+
+
+def test_lone_surrogate_is_replaced_and_file_still_redacted(tmp_path):
+    # A lone surrogate (half of a broken emoji) arrives as a \ud escape and
+    # cannot be encoded as UTF-8 on write. Both cases of the escape are used.
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    secret = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
+    (source_root / "a.jsonl").write_text(
+        '{"content": "x \\ud800 y \\uDC00 z ' + secret + ' ok \\ud83d\\ude00", "k\\uD801": 1}\n',
+        encoding="utf-8",
+    )
+    _write_jsonl(source_root / "b.jsonl", [{"content": "second file"}])
+
+    result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    assert result.errors == {}
+    assert sorted(result.processed) == ["a.jsonl", "b.jsonl"]
+    out = (tmp_path / "mirror" / "a.jsonl").read_text(encoding="utf-8")
+    assert secret not in out
+    record = json.loads(out)
+    assert record["content"].startswith("x \ufffd y \ufffd z ")
+    assert record["content"].endswith("ok \U0001f600")
+    assert "k\ufffd" in record
+
+
+def test_unicode_encode_error_is_recorded_and_run_continues(tmp_path):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    _write_jsonl(source_root / "a.jsonl", [{"content": "bad"}])
+    _write_jsonl(source_root / "b.jsonl", [{"content": "good"}])
+
+    def fake_redact(src, dst, *args, **kwargs):
+        if src.name == "a.jsonl":
+            "\ud800".encode("utf-8")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    with mock.patch("sanitize.mirror.redact_jsonl_file", side_effect=fake_redact):
+        result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    assert result.processed == ["b.jsonl"]
+    assert result.errors["a.jsonl"].startswith("UnicodeEncodeError:")

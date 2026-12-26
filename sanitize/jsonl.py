@@ -123,6 +123,13 @@ def redact_line(raw_line: str, engine: RedactionEngine, stats: RedactionStats) -
     except json.JSONDecodeError as e:
         raise MalformedLineError(str(e)) from e
 
+    # A \ud escape may decode to a lone surrogate (half of a broken emoji),
+    # which cannot be written as UTF-8. Replace each with U+FFFD, in keys and
+    # values, before redaction. The UTF-16 round trip keeps valid pairs.
+    if "\\ud" in raw_line.lower():
+        text = json.dumps(obj, ensure_ascii=False)
+        obj = json.loads(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
+
     stats_before_count = len(stats.entity_counts)
     redacted_obj = redact_value(obj, (), engine, stats)
     out = json.dumps(redacted_obj, ensure_ascii=False)

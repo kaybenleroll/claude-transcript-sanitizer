@@ -258,6 +258,7 @@ def build_mirror(source_root: Path, mirror_root: Path, run_dir: Path, run_id: st
             MalformedLineError,
             OSError,
             UnicodeDecodeError,
+            UnicodeEncodeError,  # backstop: one bad file must not abort the run
             OversizeTextError,
             LineGrowthError,
             AnomalousRedactionSpanError,
