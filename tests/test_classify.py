@@ -1,5 +1,6 @@
 import json
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -320,15 +321,20 @@ def test_classify_file_flagged_line_redispatched_and_not_poisoned_by_shared_cont
     assert cache_get(cache_path, hash_content(shared_line)) == "CLEARED"
 
 
-def test_classify_file_deferred_chunk_writes_nothing_to_cache(tmp_path):
+def test_classify_file_deferred_chunk_writes_nothing_to_cache(tmp_path, monkeypatch):
     mirror = tmp_path / "mirror"
     _write_jsonl(mirror / "g.jsonl", [{"a": "one"}])
     cache_path = tmp_path / "cache.jsonl"
 
     caller = FakeCaller(["TIMEOUT", "TIMEOUT", "TIMEOUT"])
     call_events: list[dict] = []
+    sleeps: list[float] = []
+    # dispatch_chunk binds its sleep_fn default at definition time, so patching
+    # time.sleep would not reach it: pass the fake through dispatch_chunk.
+    monkeypatch.setattr("sanitize.classify.dispatch_chunk", partial(dispatch_chunk, sleep_fn=sleeps.append))
     result = classify_file("g.jsonl", mirror, cache_path, caller, call_events)
 
+    assert len(sleeps) == 2  # one backoff between each of the three attempts
     assert result.deferred_chunks == 1
     assert result.file_flagged is False
     assert load_cache(cache_path) == {}
