@@ -316,7 +316,7 @@ def test_snapshot_source_is_sorted_union_of_jsonl_and_txt(tmp_path):
 
 def test_line_count_never_called_for_txt_files(tmp_path):
     """Negative test for the line-count-convention leak: _line_count()
-    (splitlines()-based) must never be invoked for a .txt path -- .txt line
+    (LF-split) must never be invoked for a .txt path -- .txt line
     counts come exclusively from TextRedactResult (count("\\n"))."""
     source_root = tmp_path / "source"
     mirror_root = tmp_path / "mirror"
@@ -503,7 +503,7 @@ def test_summary_counters_no_double_counting_and_new_fields_present(tmp_path):
     assert summary["files_processed_txt"] == 1
     assert summary["files_in_snapshot"] == 3
     assert summary["files_processed"] == 3
-    assert summary["line_count_convention"] == {"jsonl": "splitlines()", "txt": "count(\\n)"}
+    assert summary["line_count_convention"] == {"jsonl": "split(\\n)", "txt": "count(\\n)"}
     assert "skip_ceiling_exceeded" not in summary  # only in the fixed-path copy
     assert result.errors == {}
 
@@ -521,7 +521,7 @@ def test_run_build_writes_fixed_path_summary_with_skip_ceiling(tmp_path):
     assert fixed_path.exists()
     fixed_summary = json.loads(fixed_path.read_text(encoding="utf-8"))
     assert fixed_summary["skip_ceiling_exceeded"] is False
-    assert fixed_summary["line_count_convention"] == {"jsonl": "splitlines()", "txt": "count(\\n)"}
+    assert fixed_summary["line_count_convention"] == {"jsonl": "split(\\n)", "txt": "count(\\n)"}
     assert should_fail is False
 
     # Timestamped copy is still written too.
@@ -602,3 +602,61 @@ def test_redact_check_does_not_split_jsonl_on_u2028(tmp_path):
     (tmp_path / "s.jsonl").write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
 
     assert "s.jsonl" in redact_check(tmp_path)
+
+
+def test_lone_surrogate_is_replaced_and_file_still_redacted(tmp_path):
+    # A lone surrogate (half of a broken emoji) arrives as a \ud escape and
+    # cannot be encoded as UTF-8 on write. Both cases of the escape are used.
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    secret = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
+    (source_root / "a.jsonl").write_text(
+        '{"content": "x \\ud800 y \\uDC00 z ' + secret + ' ok \\ud83d\\ude00", "k\\uD801": 1}\n',
+        encoding="utf-8",
+    )
+    _write_jsonl(source_root / "b.jsonl", [{"content": "second file"}])
+
+    result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    assert result.errors == {}
+    assert sorted(result.processed) == ["a.jsonl", "b.jsonl"]
+    out = (tmp_path / "mirror" / "a.jsonl").read_text(encoding="utf-8")
+    assert secret not in out
+    record = json.loads(out)
+    assert record["content"].startswith("x \ufffd y \ufffd z ")
+    assert record["content"].endswith("ok \U0001f600")
+    assert "k\ufffd" in record
+
+
+def test_unicode_encode_error_is_recorded_and_run_continues(tmp_path):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    _write_jsonl(source_root / "a.jsonl", [{"content": "bad"}])
+    _write_jsonl(source_root / "b.jsonl", [{"content": "good"}])
+
+    def fake_redact(src, dst, *args, **kwargs):
+        if src.name == "a.jsonl":
+            "\ud800".encode("utf-8")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    with mock.patch("sanitize.mirror.redact_jsonl_file", side_effect=fake_redact):
+        result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    assert result.processed == ["b.jsonl"]
+    assert result.errors["a.jsonl"].startswith("UnicodeEncodeError:")
+
+
+def test_line_counts_split_jsonl_on_lf_only(tmp_path):
+    # An escaped U+2028 is written back to the mirror literally; counting with
+    # splitlines() would then report two mirror lines for one record.
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    (source_root / "escaped.jsonl").write_text('{"content": "a\\u2028b"}\n', encoding="utf-8")
+    (source_root / "literal.jsonl").write_text('{"content": "a\u2028b"}\n', encoding="utf-8")
+
+    result = build_mirror(source_root, tmp_path / "mirror", tmp_path / "run", "run-1")
+
+    expected = {"escaped.jsonl": 1, "literal.jsonl": 1}
+    assert result.src_line_counts == expected
+    assert result.mirror_line_counts == expected

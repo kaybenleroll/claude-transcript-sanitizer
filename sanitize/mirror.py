@@ -28,7 +28,7 @@ Per plan §4 (~/.claude/plans/quirky-exploring-map.md), extended by plan §9
   separately from .jsonl -- it never goes through _line_count() or
   redact_jsonl_file(); its line counts come exclusively from
   TextRedactResult (count("\\n")), never from _line_count()'s
-  splitlines(). Mixing the two conventions would silently falsify
+  LF split. Mixing the two conventions would silently falsify
   summary.json's line_count_convention field.
 """
 
@@ -77,9 +77,8 @@ _TXT_ERROR_PREFIX_TO_FIELD = {
 
 def _line_count(path: Path) -> int:
     text = path.read_text(encoding="utf-8", errors="replace")
-    if text == "":
-        return 0
-    return len(text.splitlines())
+    # LF only: splitlines() also breaks on U+2028 etc. (see sanitize/jsonl.py)
+    return len(text.removesuffix("\n").split("\n")) if text else 0
 
 
 @dataclass
@@ -242,7 +241,7 @@ def build_mirror(source_root: Path, mirror_root: Path, run_dir: Path, run_id: st
                 result.processed.append(rel)
             elif src.suffix == ".txt":
                 # .txt line counts come exclusively from TextRedactResult
-                # (count("\n")) -- _line_count() (splitlines()) is never
+                # (count("\n")) -- _line_count() (LF split) is never
                 # called for a .txt path, here or anywhere else in this
                 # branch.
                 stats = RedactionStats()
@@ -258,6 +257,7 @@ def build_mirror(source_root: Path, mirror_root: Path, run_dir: Path, run_id: st
             MalformedLineError,
             OSError,
             UnicodeDecodeError,
+            UnicodeEncodeError,  # backstop: one bad file must not abort the run
             OversizeTextError,
             LineGrowthError,
             AnomalousRedactionSpanError,
@@ -302,7 +302,7 @@ def build_mirror(source_root: Path, mirror_root: Path, run_dir: Path, run_id: st
         "files_skipped_anomalous_span_txt": len(skip_buckets["files_skipped_anomalous_span_txt"]),
         "skipped_txt_paths": skip_buckets,
         "files_line_collapsed_txt": len(result.collapsed_txt),
-        "line_count_convention": {"jsonl": "splitlines()", "txt": "count(\\n)"},
+        "line_count_convention": {"jsonl": "split(\\n)", "txt": "count(\\n)"},
     }
     result.summary = summary
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
